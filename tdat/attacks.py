@@ -24,7 +24,7 @@ def pgd(model, x, y, epsilon=8/255, alpha=2/255, steps=20, restarts=1):
             best_loss = torch.maximum(losses, best_loss)
     return (x+best_delta).detach()
 
-def accuracy(model, loader, device, attack=None):
+def accuracy(model, loader, device, attack=None, *, confusion=None):
     model.eval()
     correct = total = 0
     for x,y in loader:
@@ -32,7 +32,11 @@ def accuracy(model, loader, device, attack=None):
         if attack:
             x = attack(model, x, y)
         with torch.no_grad():
-            correct += model(x).argmax(1).eq(y).sum().item()
+            predictions = model(x).argmax(1)
+            correct += predictions.eq(y).sum().item()
+            if confusion is not None:
+                from .directional import add_predictions
+                add_predictions(confusion, y, predictions)
         total += len(y)
     if not total:
         raise ValueError('Empty evaluation set')

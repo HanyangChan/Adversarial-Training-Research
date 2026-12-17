@@ -12,4 +12,7 @@ def validate(config):
         raise ValueError('Invalid epochs, batch size, or sampling fraction')
     if c['epsilon']<=0 or c['alpha']<=0 or config['eval']['restarts']<1:
         raise ValueError('Attack budgets and restart count must be positive')
+    if config.get('directional_margin', {}).get('enabled'):
+        from .directional import validate_direction
+        validate_direction(config['directional_margin'])
     return config

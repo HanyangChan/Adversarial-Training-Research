@@ -11,14 +11,23 @@ from .data import loaders
 from .attacks import accuracy, pgd
 from .runtime import device_for, seed_all, metadata, write_json, synchronize
 
-def main():
+def main(*, validate_config=validate, step=train_step, epoch_budget=None, entrypoint='tdat.train',
+         init_delta=None, step_factory=None):
     p=argparse.ArgumentParser()
     p.add_argument('--config', required=True)
     p.add_argument('--device', choices=['auto','cpu','cuda','mps'], default='auto')
     p.add_argument('--download', action='store_true')
     p.add_argument('--output', required=True)
     args=p.parse_args()
-    config=validate(yaml.safe_load(Path(args.config).read_text(encoding="utf-8")))
+    config=yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    required_entrypoint = config.get('training_entrypoint', entrypoint)
+    if required_entrypoint != entrypoint:
+        p.error(f'This configuration requires python -m {required_entrypoint}')
+    if entrypoint == 'tdat.train' and {'attack_schedule', 'perturbation_init', 'train_attack_steps'} & config.keys():
+        p.error('Proposed training settings require python -m proposed.train')
+    config=validate_config(config)
+    if step_factory is not None:
+        step = step_factory(config)
     c=config['train']; device=device_for(args.device); seed_all(config['seed'])
     out=Path(args.output); out.mkdir(parents=True, exist_ok=False)
     train,test,indices=loaders(config,args.download)
@@ -29,15 +38,23 @@ def main():
     nominal_batches=(len(indices)+c['batch_size']-1)//c['batch_size']
     scheduler=torch.optim.lr_scheduler.MultiStepLR(optimizer,
         milestones=[nominal_batches*k for k in c['milestones']],gamma=c['lr_gamma'])
-    delta=initialize_delta(torch.empty(c['batch_size'],3,32,32,device=device),c['epsilon']/255,c['alpha']/255)
+    epsilon, alpha = (c['epsilon']/255, c['alpha']/255) if epoch_budget is None else epoch_budget(config, 0)
+    template = torch.empty(c['batch_size'], 3, 32, 32, device=device)
+    delta = (initialize_delta(template, epsilon, alpha) if init_delta is None
+             else init_delta(template, epsilon, alpha, config))
+    del template
     info=metadata(config,device); write_json(out/'metadata.json',info)
     if device.type=='cuda': torch.cuda.reset_peak_memory_stats(device)
     synchronize(device); start=time.perf_counter(); history=[]
     for epoch in range(c['epochs']):
         model.train(); synchronize(device); epoch_start=time.perf_counter(); count=0; loss_sum=0
+        movement_sum = 0.0
         for x,y in train:
             if len(y)!=c['batch_size']: continue
-            delta,losses=train_step(model,optimizer,x.to(device),y.to(device),delta,epoch,config)
+            previous_delta = delta
+            delta,losses=step(model,optimizer,x.to(device),y.to(device),delta,epoch,config)
+            if config.get('record_delta_movement', False):
+                movement_sum += (delta - previous_delta).detach().abs().mean() * len(y)
             scheduler.step(); count+=len(y); loss_sum+=losses['loss']*len(y)
         if count==0: raise ValueError('No full training batches')
         synchronize(device); train_seconds=time.perf_counter()-epoch_start
@@ -47,6 +64,11 @@ def main():
         robust=accuracy(model,test,device,attack)
         row=dict(epoch=epoch,train_seconds=train_seconds,loss=loss_sum/count,train_examples=count,
             clean_accuracy=clean,pgd10_accuracy=robust,lr=scheduler.get_last_lr()[0])
+        if epoch_budget is not None:
+            epsilon, alpha = epoch_budget(config, epoch)
+            row.update(train_epsilon=epsilon, train_alpha=alpha)
+        if config.get('record_delta_movement', False):
+            row['mean_abs_delta_change'] = float(movement_sum / count)
         history.append(row); write_json(out/'history.json',history); print(row,flush=True)
         if epoch>=c['save_from_epoch'] or epoch==c['epochs']-1:
             torch.save(dict(model_state_dict=model.state_dict(),optimizer_state_dict=optimizer.state_dict(),

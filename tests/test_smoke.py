@@ -1,5 +1,6 @@
 from pathlib import Path
 import copy
+import pytest
 import torch
 import torch.nn.functional as F
 import yaml
@@ -13,7 +14,7 @@ ROOT=Path(__file__).resolve().parents[1]
 torch.set_num_threads(2)
 
 def test_real_resnet_training_and_checkpoint(tmp_path):
-    config=yaml.safe_load((ROOT/'configs/cifar10_baseline.yaml').read_text())
+    config=yaml.safe_load((ROOT/'configs/cifar10_baseline.yaml').read_text(encoding='utf-8'))
     seed_all(config['seed'])
     x=torch.rand(2,3,32,32); y=torch.tensor([0,1])
     model=build_model(); initial=copy.deepcopy(model.state_dict())
@@ -65,13 +66,25 @@ def test_original_feature_forward():
         torch.testing.assert_close(logits,model(x))
     assert features.shape==(2,512)
 
-def test_training_cli_synthetic_integration(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('config_name', 'expected_epsilons', 'expected_alphas'), [
+    ('configs/cifar10_baseline.yaml', None, None),
+    ('proposed/cifar10_tdat_a.yaml', [0, 4/255, 8/255], [0, 4/255, 8/255]),
+    ('proposed/cifar10_tdat_b.yaml', [8/255], [8/255]),
+    ('proposed/cifar10_tdat_c_pgd2.yaml', [8/255], [8/255]),
+    ('proposed/cifar10_tdat_c_pgd5.yaml', [8/255], [2/255]),
+    ('proposed/cifar10_tdat_abc_pgd5.yaml', [0, 4/255, 8/255], [0, 1/255, 2/255]),
+])
+def test_training_cli_synthetic_integration(tmp_path, monkeypatch, config_name, expected_epsilons, expected_alphas):
     import json
     import sys
     from tdat import train, evaluate
+    from proposed import train as proposed_train
     from torch.utils.data import DataLoader, TensorDataset
-    config=yaml.safe_load((ROOT/'configs/cifar10_baseline.yaml').read_text())
-    config['train'].update(epochs=1,batch_size=2)
+    config=yaml.safe_load((ROOT/config_name).read_text(encoding='utf-8'))
+    epochs=1 if expected_epsilons is None else len(expected_epsilons)
+    config['train'].update(epochs=epochs,batch_size=2)
+    if 'attack_schedule' in config:
+        config['attack_schedule']['warmup_epochs']=2
     config['protocol']='synthetic_smoke_not_reproduction'
     config_path=tmp_path/'smoke.yaml'; config_path.write_text(yaml.safe_dump(config))
     x=torch.rand(2,3,32,32); y=torch.tensor([0,1])
@@ -79,25 +92,37 @@ def test_training_cli_synthetic_integration(tmp_path, monkeypatch):
     monkeypatch.setattr(train,'loaders',lambda *a:(loader,loader,[0,1]))
     out=tmp_path/'run'
     monkeypatch.setattr(sys,'argv',['train','--config',str(config_path),'--device','cpu','--output',str(out)])
-    train.main()
+    if expected_epsilons is None:
+        train.main()
+    else:
+        with pytest.raises(SystemExit) as wrong_entrypoint:
+            train.main()
+        assert wrong_entrypoint.value.code == 2
+        assert not out.exists()
+        proposed_train.main()
     metadata=__import__('json').loads((out/'metadata.json').read_text())
+    history=json.loads((out/'history.json').read_text())
+    if expected_epsilons is not None:
+        assert [row['train_epsilon'] for row in history] == pytest.approx(expected_epsilons)
+        assert [row['train_alpha'] for row in history] == pytest.approx(expected_alphas)
     assert metadata['training_seconds']>0 and metadata['cuda_peak_allocated_bytes'] is None
     assert metadata['config']['protocol']=='synthetic_smoke_not_reproduction'
-    saved=torch.load(out/'epoch-000.pt',weights_only=True)
-    assert saved['epoch']==0 and 'scheduler_state_dict' in saved
+    last_epoch=epochs-1
+    checkpoint=out/f'epoch-{last_epoch:03d}.pt'
+    saved=torch.load(checkpoint,weights_only=True)
+    assert saved['epoch']==last_epoch and 'scheduler_state_dict' in saved
     monkeypatch.setattr(evaluate,'loaders',lambda *a:(loader,loader,[0,1]))
     result=tmp_path/'eval.json'
-    monkeypatch.setattr(sys,'argv',['evaluate','--config',str(config_path),'--checkpoint',str(out/'epoch-000.pt'),
+    monkeypatch.setattr(sys,'argv',['evaluate','--config',str(config_path),'--checkpoint',str(checkpoint),
                                  '--device','cpu','--attack','pgd20','--output',str(result)])
     evaluate.main()
     assert 0<=json.loads(result.read_text())['accuracy']<=1
 
 def test_configs_and_protocol_guard():
-    import pytest
     from tdat.config import validate
     for path in (ROOT/'configs').glob('*.yaml'):
-        validate(yaml.safe_load(path.read_text()))
-    config=yaml.safe_load((ROOT/'configs/cifar10_baseline.yaml').read_text())
+        validate(yaml.safe_load(path.read_text(encoding='utf-8')))
+    config=yaml.safe_load((ROOT/'configs/cifar10_baseline.yaml').read_text(encoding='utf-8'))
     config['train']['relaxation_function']='tanh'
     with pytest.raises(ValueError,match='separately named protocol'):
         validate(config)
