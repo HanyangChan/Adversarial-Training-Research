@@ -70,7 +70,7 @@ python -m proposed.train --config proposed/cifar10_tdat_c_pgd2.yaml --device cud
 python -m proposed.train --config proposed/cifar10_tdat_c_pgd5.yaml --device cuda --output runs/tdat-c-pgd5-s0
 ```
 
-조건별 마지막 체크포인트 `epoch-109.pt`를 [최종 평가 절차](../README.md#최종-평가)에 따라 Clean·PGD-20·AutoAttack으로 평가합니다. PGD와 AutoAttack의 평가 반경은 `eval.epsilon: 8`입니다.
+조건별 마지막 체크포인트 `epoch-109.pt`를 [평가 코드](../tdat/evaluate.py)에 따라 Clean·PGD-20·AutoAttack으로 평가합니다. PGD와 AutoAttack의 평가 반경은 `eval.epsilon: 8`입니다.
 
 ```powershell
 python -m tdat.evaluate --config proposed/cifar10_tdat_b.yaml --checkpoint runs/tdat-b-s0/epoch-109.pt --device cuda --attack clean --output runs/tdat-b-s0/clean.json
