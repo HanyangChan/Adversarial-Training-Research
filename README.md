@@ -33,6 +33,42 @@ Windows 11과 RTX 3060 Ti에서 같은 학습 표본 50,000장으로 110에포�
 
 [원본 코드·논문 차이점](docs/PROVENANCE.md), [데이터·분할·라이선스 확인 상태](docs/DATASET.md), [테스트 결과](docs/VALIDATION.md)를 먼저 확인하세요. 공개 코드의 `tan`과 batch momentum 덮어쓰기 동작은 보존했습니다. 원본 파일 자체는 번역하거나 수정하지 않았습니다.
 
+### 특징 맵 좌우반전과 채널 변환
+
+TDAT의 동일한 `epoch-109.pt`에서 분기 위치와 채널 변환을 비교했습니다. [특징 반전](tdat/feature_flip.py)은 선택한 레이어까지 한 번 계산하고 원본 특징과 폭 방향으로 뒤집은 특징을 각각 나머지 레이어에 통과시켜 로짓을 평균합니다. 두 공격 모두 평균 로짓을 직접 공격했습니다. 아래 시간은 추가 학습을 제외한 단일 실행 측정값입니다.
+
+| 방법 | PGD-20 | 시간(초) | AutoAttack standard | 시간(초) |
+|---|---:|---:|---:|---:|
+| TDAT | 56.17% | 57.43 | 48.24% | 7,239.70 |
+| 입력 반전 평균 | 57.54% | 114.06 | 50.22% | 14,523.25 |
+| Layer1 단순 반전 | 55.77% | 98.20 | — | — |
+| Layer2 단순 반전 | 54.62% | 83.14 | — | — |
+| Layer3 단순 반전 | 56.12% | 72.17 | 48.30% | 8,589.03 |
+| Layer3 필터 유사도 | 56.17% | 69.03 | — | — |
+| Layer3 1×1 합성곱 · MSE | 56.51% | 70.93 | 중단 | — |
+| Layer3 1×1 합성곱 · MSE + 증류 | 56.35% | 72.46 | 48.81% | 8,120.24 |
+
+Layer3 단순 반전은 AutoAttack에서 TDAT보다 6장, 증류 방식은 57장을 더 맞혔습니다. 테스트 10,000장과 seed 0에서 얻은 차이입니다. MSE 단독의 AutoAttack은 APGD-T 도중 중단했습니다. 대시는 측정값이 없는 항목입니다.
+
+- [필터 유사도](tdat/filter_flip.py)는 Layer3 마지막 블록의 두 번째 합성곱 필터를 좌우반전하고 코사인 유사도가 가장 높은 채널을 선택합니다. 추가 학습 없이 256개 중 2개 채널이 서로 교환됐습니다.
+- [채널 변환](tdat/channel_flip.py)은 ResNet과 BatchNorm 통계를 고정하고 항등 초기화한 1×1 합성곱만 학습합니다. 실제 반전 입력의 특징을 목표로 MSE를 최소화합니다. 증류 실험은 실제 반전 입력의 예측 분포를 교사로 사용해 온도 1에서 KL 발산을 0.001배 가중해 더했습니다. 두 방식 모두 CIFAR-10 학습 분할에서 Adam으로 5에포크, 학습률 0.001을 사용했습니다.
+
+#### 재현 명령
+
+PowerShell에서 기존 TDAT 체크포인트와 새 학습 출력 경로를 사용합니다. AutoAttack은 `requirements-autoattack.txt` 설치가 필요합니다.
+
+```powershell
+$baseArgs = @('--config', 'configs/cifar10_baseline.yaml', '--checkpoint', 'runs/baseline-s0/epoch-109.pt', '--device', 'cuda')
+python -m tdat.evaluate @baseArgs --feature-flip-stage 3 --attack autoattack --output runs/baseline-s0/layer3-autoattack.json
+python -m tdat.evaluate @baseArgs --filter-flip --attack pgd20 --output runs/filter-flip-pgd20.json
+python -m tdat.train_channel_flip @baseArgs --stage 3 --epochs 5 --output runs/channel-flip-l3
+python -m tdat.evaluate @baseArgs --channel-flip runs/channel-flip-l3/transform.pt --attack pgd20 --output runs/channel-flip-l3/pgd20.json
+python -m tdat.train_channel_flip @baseArgs --stage 3 --epochs 5 --distill-weight 0.001 --output runs/l3-distill
+python -m tdat.evaluate @baseArgs --channel-flip runs/l3-distill/transform.pt --attack autoattack --output runs/l3-distill/autoattack.json
+```
+
+단순 반전 위치는 `--feature-flip-stage`에 1~4를 지정합니다. Layer4 직후에는 전역 평균 풀링이 공간 순서를 제거합니다. 다른 공격을 실행할 때는 `--attack`과 결과 파일 경로를 함께 바꿉니다.
+
 ### 학습 중 강건 정확도 변화
 
 PGD-2로 학습한 모델은 에포크 12에서 15 사이에 Clean 정확도가 7.53%p 올랐지만 PGD-10 정확도는 36.28%p 떨어졌습니다. 마지막 에포크에도 두 지표의 차이는 64.47%p였습니다.
