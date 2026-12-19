@@ -45,10 +45,10 @@ TDAT의 동일한 `epoch-109.pt`에서 분기 위치와 채널 변환을 비교�
 | Layer2 단순 반전 | 54.62% | 83.14 | — | — |
 | Layer3 단순 반전 | 56.12% | 72.17 | 48.30% | 8,589.03 |
 | Layer3 필터 유사도 | 56.17% | 69.03 | — | — |
-| Layer3 1×1 합성곱 · MSE | 56.51% | 70.93 | 중단 | — |
+| Layer3 1×1 합성곱 · MSE | 56.51% | 70.93 | 48.90% | 8,071.03 |
 | Layer3 1×1 합성곱 · MSE + 증류 | 56.35% | 72.46 | 48.81% | 8,120.24 |
 
-Layer3 단순 반전은 AutoAttack에서 TDAT보다 6장, 증류 방식은 57장을 더 맞혔습니다. 테스트 10,000장과 seed 0에서 얻은 차이입니다. MSE 단독의 AutoAttack은 APGD-T 도중 중단했습니다. 대시는 측정값이 없는 항목입니다.
+AutoAttack에서 TDAT보다 Layer3 단순 반전은 6장, MSE 단독은 66장, MSE와 증류를 함께 사용한 방식은 57장을 더 맞혔습니다. MSE 단독은 테스트 10,000장 중 4,890장을 맞혔습니다. 모두 seed 0에서 얻은 결과이며 대시는 측정값이 없는 항목입니다.
 
 - [필터 유사도](tdat/filter_flip.py)는 Layer3 마지막 블록의 두 번째 합성곱 필터를 좌우반전하고 코사인 유사도가 가장 높은 채널을 선택합니다. 추가 학습 없이 256개 중 2개 채널이 서로 교환됐습니다.
 - [채널 변환](tdat/channel_flip.py)은 ResNet과 BatchNorm 통계를 고정하고 항등 초기화한 1×1 합성곱만 학습합니다. 실제 반전 입력의 특징을 목표로 MSE를 최소화합니다. 증류 실험은 실제 반전 입력의 예측 분포를 교사로 사용해 온도 1에서 KL 발산을 0.001배 가중해 더했습니다. 두 방식 모두 CIFAR-10 학습 분할에서 Adam으로 5에포크, 학습률 0.001을 사용했습니다.
@@ -63,6 +63,7 @@ python -m tdat.evaluate @baseArgs --feature-flip-stage 3 --attack autoattack --o
 python -m tdat.evaluate @baseArgs --filter-flip --attack pgd20 --output runs/filter-flip-pgd20.json
 python -m tdat.train_channel_flip @baseArgs --stage 3 --epochs 5 --output runs/channel-flip-l3
 python -m tdat.evaluate @baseArgs --channel-flip runs/channel-flip-l3/transform.pt --attack pgd20 --output runs/channel-flip-l3/pgd20.json
+python -m tdat.evaluate @baseArgs --channel-flip runs/channel-flip-l3/transform.pt --attack autoattack --output runs/channel-flip-l3/autoattack.json
 python -m tdat.train_channel_flip @baseArgs --stage 3 --epochs 5 --distill-weight 0.001 --output runs/l3-distill
 python -m tdat.evaluate @baseArgs --channel-flip runs/l3-distill/transform.pt --attack autoattack --output runs/l3-distill/autoattack.json
 ```
